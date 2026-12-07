@@ -1,28 +1,24 @@
 {
   "manifest_version": 3,
-  "name": "RTX VSR Local Upscaler",
-  "version": "0.1.0",
-  "description": "Upscales low-res video (e.g. YouTube) via a local NVIDIA VSR proxy. Non-DRM only; per-site toggle.",
-  "permissions": ["storage", "webRequest"],
-  "host_permissions": [
-    "http://127.0.0.1:8730/*",
-    "http://localhost:8730/*",
-    "<all_urls>"
-  ],
-  "content_scripts": [
-    {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
-      "run_at": "document_start",
-      "all_frames": true
-    }
-  ],
-  "background": {
-    "service_worker": "background.js"
-  },
-  "options_page": "options.html",
+  "name": "VSR Linux",
+  "version": "0.4.3",
+  "minimum_chrome_version": "148",
+  "description": "Super-risoluzione NVIDIA nei video delle pagine su Linux.",
+  "message_serialization": "structured_clone",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": { "service_worker": "background.js" },
+  "web_accessible_resources": [{ "resources": ["icons/vsr-32.png", "frame-bridge.html"], "matches": ["*://*/*"] }],
   "action": {
-    "default_title": "RTX VSR — click to toggle this site"
+    "default_title": "VSR Linux",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/vsr-16.png", "32": "icons/vsr-32.png" }
   },
-  "icons": {}
+  "icons": {
+    "16": "icons/vsr-16.png",
+    "32": "icons/vsr-32.png",
+    "48": "icons/vsr-48.png",
+    "128": "icons/vsr-128.png"
+  }
 }
