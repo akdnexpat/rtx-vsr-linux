@@ -9,6 +9,65 @@ space what the Windows driver does internally: take decoded frames (already on
 the GPU), run NVIDIA's official VSR model via the **VFX SDK** (`nvvfx`), and
 hand the upscaled frame back to the player/compositor.
 
+## VSR Linux for Chromium
+
+The extension uses NVIDIA Video Super Resolution on decoded frames that
+Chromium can read from the video on the page. The original player handles
+audio and playback controls. Frame data stays between the extension and the
+local service.
+
+Requires Chromium 148 or later, Python 3.11, and an NVIDIA GPU with a
+driver compatible with the VFX SDK.
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements-live.txt
+./install/install-systemd.sh
+```
+
+With `uv`, use `uv venv --python 3.11 .venv` followed by
+`uv pip install --python .venv/bin/python -r requirements-live.txt`.
+
+1. In `chrome://extensions`, enable **Developer mode**, choose **Load
+   unpacked**, and select the `extension` directory.
+2. Open **VSR Linux** from the toolbar and click **Attiva** (Enable).
+   The **1.5×** and **2×** scales accept source video up to 720p. Select
+   **2K (1440p)** for sources up to 1080p. A 1920×1080 source becomes
+   2560×1440, and wider sources keep their aspect ratio.
+3. The toolbar's **ON** badge and the **VSR** logo on the video indicate
+   that processed frames are visible. You can change NVIDIA quality
+   and scale from the popup during playback.
+
+The service listens on `127.0.0.1` and checks that the request has the
+expected Chromium extension origin. It derives the extension ID from the
+`extension` directory. If you load it from a different path, set
+`RTX_VSR_EXTENSION_ID` in
+`${XDG_CONFIG_HOME:-$HOME/.config}/rtx-vsr-linux/environment` to the ID
+listed in `chrome://extensions`. Setup requires no token.
+
+The installer enables the user socket `rtx-vsr.socket`. Systemd starts
+`rtx-vsr.service` when a client connects, and the service loads NVIDIA
+VSR when an authorized frame is ready. After three seconds without frame
+work, the service exits and releases its CUDA context and VRAM. This also
+happens when playback is paused or the last active tab is closed.
+
+Use `systemctl --user status rtx-vsr.socket rtx-vsr.service` to check the
+socket and process. For a foreground session, stop the socket and run
+`./install/run-live.sh`.
+
+The direct path transfers frame buffers through an extension page and
+draws NV12 with WebGL when available. If the direct channel is unavailable,
+the extension sends frames through its service worker. It can process
+video at up to 60 fps, depending on Chromium and the GPU.
+
+The first frame after startup or a resolution or quality change may take longer
+while the model loads. The extension shows the original video and reports
+the reason if the video is protected or the service is unavailable.
+For a cross-origin iframe, Chromium asks for permission on the detected
+player origin when you click **Attiva**. If the popup closes after you
+grant access, reopen it and click **Attiva** again. Fullscreen works
+with players that fullscreen a container, as YouTube normally does.
+
 ## Status
 
 - [x] Design doc — [`docs/DESIGN.md`](docs/DESIGN.md) (how Windows works, why
@@ -34,9 +93,8 @@ hand the upscaled frame back to the player/compositor.
       instead of failing; `?strict=1` for exact-mode-or-503. DESIGN §9b.
 - [x] **Resolution policy** — output capped at 1440p (`--max-out`); sources
       already ≥ cap pass through with zero GPU work/VRAM. DESIGN §9c.
-- [ ] **Browser extension** — rewrite/hook media fetches to `POST /transform`
-      (per-site toggle). The Server ABR pivot (§9d) makes this the integration
-      surface.
+- [x] **Browser extension** — sends decoded frames to the local NVIDIA VFX
+      service through `POST /frame`. See the Chromium setup above.
 - [ ] **M2** — GStreamer element (refreshed fork of `gst-nvmaxine`) → VLC + CLI
 - [ ] **M3** — mpv filter with keybind toggle (`--hwdec=nvidia`, zero-copy)
 - [ ] **M4** — Chromium compositor patch: post-decode hook, DMA-BUF↔CUDA

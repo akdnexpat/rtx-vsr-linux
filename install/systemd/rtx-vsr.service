@@ -1,0 +1,7 @@
+[Unit]
+Description=RTX VSR frame service for Chromium
+Requires=rtx-vsr.socket
+
+[Service]
+EnvironmentFile=-%E/rtx-vsr-linux/environment
+ExecStart="%E/rtx-vsr-linux/run-live.sh" --socket-activation

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VSR Linux</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <header>
+    <img src="icons/vsr-48.png" width="38" height="38" alt="">
+    <h1>VSR Linux</h1>
+    <button id="toggle" type="button" aria-pressed="false" disabled>Attiva</button>
+  </header>
+  <div id="state" class="state" data-phase="off" role="status">Disattivato in questa scheda.</div>
+  <output id="actual" hidden></output>
+  <form id="settings">
+    <label for="quality">Qualità NVIDIA</label>
+    <select id="quality">
+      <option value="1">Bassa</option>
+      <option value="2">Media</option>
+      <option value="3">Alta</option>
+      <option value="4">Ultra</option>
+    </select>
+    <label for="scale">Scala</label>
+    <select id="scale">
+      <option value="1.5">1,5×</option>
+      <option value="2">2×</option>
+      <option value="1440p">2K (1440p)</option>
+    </select>
+  </form>
+</body>
+</html>
