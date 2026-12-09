@@ -22,7 +22,7 @@ driver compatible with the VFX SDK.
 ```bash
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements-live.txt
-./install/run-live.sh
+./install/install-systemd.sh
 ```
 
 With `uv`, use `uv venv --python 3.11 .venv` followed by
@@ -40,16 +40,27 @@ With `uv`, use `uv venv --python 3.11 .venv` followed by
 
 The service listens on `127.0.0.1` and checks that the request has the
 expected Chromium extension origin. It derives the extension ID from the
-`extension` directory. If you load it from a different path, start the
-service with `./install/run-live.sh --extension-id <ID>` using the ID
+`extension` directory. If you load it from a different path, set
+`RTX_VSR_EXTENSION_ID` in
+`${XDG_CONFIG_HOME:-$HOME/.config}/rtx-vsr-linux/environment` to the ID
 listed in `chrome://extensions`. Setup requires no token.
+
+The installer enables the user socket `rtx-vsr.socket`. Systemd starts
+`rtx-vsr.service` when a client connects, and the service loads NVIDIA
+VSR when an authorized frame is ready. After three seconds without frame
+work, the service exits and releases its CUDA context and VRAM. This also
+happens when playback is paused or the last active tab is closed.
+
+Use `systemctl --user status rtx-vsr.socket rtx-vsr.service` to check the
+socket and process. For a foreground session, stop the socket and run
+`./install/run-live.sh`.
 
 The direct path transfers frame buffers through an extension page and
 draws NV12 with WebGL when available. If the direct channel is unavailable,
 the extension sends frames through its service worker. It can process
 video at up to 60 fps, depending on Chromium and the GPU.
 
-The first frame after a resolution or quality change may take longer
+The first frame after startup or a resolution or quality change may take longer
 while the model loads. The extension shows the original video and reports
 the reason if the video is protected or the service is unavailable.
 For a cross-origin iframe, Chromium asks for permission on the detected

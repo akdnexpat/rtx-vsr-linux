@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "VSR Linux",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "minimum_chrome_version": "148",
   "description": "Super-risoluzione NVIDIA nei video delle pagine su Linux.",
   "message_serialization": "structured_clone",

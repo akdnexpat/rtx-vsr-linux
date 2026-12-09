@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import re
 import socket
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from time import perf_counter
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,6 +25,8 @@ QUALITIES = (1, 2, 3, 4)
 SCALES = (1.5, 2.0, SCALE_2K)
 INPUT_FORMATS = ("rgba", "i420", "nv12")
 COLOR_MATRICES = ("bt709", "bt601")
+FRAME_ADDRESS = ("127.0.0.1", 8730)
+IDLE_SECONDS = 3
 LOG = logging.getLogger(__name__)
 
 
@@ -202,14 +204,52 @@ class NvidiaFrames:
 
 
 class FrameServer(ThreadingHTTPServer):
-    def __init__(self, address, extension_id, worker, engine):
-        super().__init__(address, FrameHandler)
+    def __init__(self, extension_id, worker, gpu, listener=None):
+        super().__init__(FRAME_ADDRESS, FrameHandler, bind_and_activate=listener is None)
+        if listener is not None:
+            self.socket.close()
+            self.socket = listener
+            self.server_name, self.server_port = self.server_address = listener.getsockname()
         self.origin = f"chrome-extension://{extension_id}"
         self.worker = worker
-        self.engine = engine
+        self.gpu = gpu
+        self.engine = None
         self.frame_slots = BoundedSemaphore(4)
         self.frames = 0
         self.samples = deque(maxlen=600)
+        self.activity = Lock()
+        self.active_frames = 0
+        self.last_frame = perf_counter()
+        self.stopping = False
+
+    def begin_frame(self):
+        with self.activity:
+            if self.stopping:
+                return False
+            self.active_frames += 1
+            return True
+
+    def end_frame(self):
+        with self.activity:
+            self.active_frames -= 1
+            self.last_frame = perf_counter()
+
+    def serve_until_idle(self):
+        while True:
+            with self.activity:
+                self.timeout = IDLE_SECONDS if self.active_frames else (
+                    self.last_frame + IDLE_SECONDS - perf_counter())
+                if self.timeout <= 0:
+                    self.stopping = True
+                    return
+            self.handle_request()
+
+    def process_frame(self, *args):
+        # Only the single inference worker calls this, after request validation.
+        if self.engine is None:
+            self.engine = NvidiaFrames(self.gpu)
+            LOG.info("NVIDIA VSR · %s", self.engine.name)
+        return self.engine.process(*args)
 
 
 class FrameHandler(BaseHTTPRequestHandler):
@@ -263,7 +303,7 @@ class FrameHandler(BaseHTTPRequestHandler):
         start = perf_counter() - 5
         recent = [sample for sample in self.server.samples.copy() if sample[0] >= start]
         self.reply(200, json.dumps({
-            "gpu": self.server.engine.name,
+            "gpu": self.server.engine.name if self.server.engine else None,
             "frames": self.server.frames,
             "recent_frames": len(recent),
             "recent_fps": round(len(recent) / 5, 1),
@@ -306,14 +346,19 @@ class FrameHandler(BaseHTTPRequestHandler):
         if not self.server.frame_slots.acquire(blocking=False):
             self.reject(429, "La GPU sta già elaborando un fotogramma.")
             return
+        frame_started = False
         try:
             pixels = self.rfile.read(length)
             if len(pixels) != length:
                 self.reject(400, "Fotogramma incompleto.")
                 return
+            frame_started = self.server.begin_frame()
+            if not frame_started:
+                self.reject(429, "Il servizio locale si sta fermando.")
+                return
             try:
                 start = perf_counter()
-                data = self.server.worker.submit(self.server.engine.process, pixels, settings,
+                data = self.server.worker.submit(self.server.process_frame, pixels, settings,
                                                  output_format, input_format, matrix, range_value == "1").result()
                 finished = perf_counter()
             except VsrUnavailable as error:
@@ -330,6 +375,8 @@ class FrameHandler(BaseHTTPRequestHandler):
                 "X-VSR-Width": width, "X-VSR-Height": height, "X-VSR-Quality": settings.quality,
                 "X-VSR-Format": output_format})
         finally:
+            if frame_started:
+                self.server.end_frame()
             self.server.frame_slots.release()
 
 
@@ -339,11 +386,26 @@ def unpacked_extension_id(directory):
     return prefix.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
 
 
+def inherited_listener():
+    if os.environ.get("LISTEN_PID") != str(os.getpid()) or os.environ.get("LISTEN_FDS") != "1":
+        raise RuntimeError("Il servizio richiede il socket di systemd.")
+    listener = socket.socket(fileno=3)
+    try:
+        if listener.getsockname() != FRAME_ADDRESS or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            raise RuntimeError("Il socket di systemd deve ascoltare su 127.0.0.1:8730.")
+        os.set_inheritable(listener.fileno(), False)
+    except Exception:
+        listener.close()
+        raise
+    return listener
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpu", type=int, default=0)
-    parser.add_argument("--extension-id", default=unpacked_extension_id(
-        Path(__file__).resolve().parents[1] / "extension"),
+    parser.add_argument("--socket-activation", action="store_true")
+    parser.add_argument("--extension-id", default=os.environ.get(
+        "RTX_VSR_EXTENSION_ID", unpacked_extension_id(Path(__file__).resolve().parents[1] / "extension")),
         help="ID Chromium se l'estensione è caricata da una cartella diversa")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-p]{32}", args.extension_id):
@@ -351,10 +413,13 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="nvidia-vsr") as worker:
-            engine = worker.submit(NvidiaFrames, args.gpu).result()
-            with FrameServer(("127.0.0.1", 8730), args.extension_id, worker, engine) as server:
-                LOG.info("VSR Linux · %s · http://127.0.0.1:8730 · %s", engine.name, server.origin)
-                server.serve_forever()
+            listener = inherited_listener() if args.socket_activation else None
+            with FrameServer(args.extension_id, worker, args.gpu, listener) as server:
+                LOG.info("VSR Linux · http://127.0.0.1:8730 · %s", server.origin)
+                if args.socket_activation:
+                    server.serve_until_idle()
+                else:
+                    server.serve_forever()
     except KeyboardInterrupt:
         return
     except Exception as error:

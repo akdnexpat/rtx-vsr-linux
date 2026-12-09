@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+script="$(readlink -f -- "${BASH_SOURCE[0]}")"
+root="$(cd -- "$(dirname -- "$script")/.." && pwd)"
 python="$root/.venv/bin/python"
 if [[ ! -x "$python" ]]; then
     echo "Crea prima .venv e installa requirements-live.txt (vedi README.md)." >&2

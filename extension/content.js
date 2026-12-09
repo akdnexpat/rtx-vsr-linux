@@ -19,8 +19,6 @@
   const frameStats = [];
   const frameCounts = { callbacks: 0, busy: 0, waiting: 0, paced: 0, submitted: 0, stale: 0, errors: 0 };
   let latestFailure;
-  const capture = new OffscreenCanvas(1, 1);
-  const input = capture.getContext("2d", { willReadFrequently: true, alpha: false });
 
   function connectBridge(signal) {
     const iframe = document.createElement("iframe");
@@ -205,9 +203,9 @@
   function attach(video) {
     const doc = video.ownerDocument;
     let canvas = doc.createElement("canvas");
-    let drawYuv;
+    let renderer;
     try {
-      drawYuv = createYuvRenderer(canvas);
+      renderer = createYuvRenderer(canvas);
     } catch {
       canvas = doc.createElement("canvas");
     }
@@ -232,25 +230,25 @@
     icon.height = 20;
     icon.addEventListener("error", () => icon.remove(), { once: true });
     badge.append(icon, doc.createTextNode("VSR"));
-    const output = drawYuv ? undefined : canvas.getContext("2d", { alpha: false });
+    const output = renderer ? undefined : canvas.getContext("2d", { alpha: false });
     const events = new AbortController();
     const options = { signal: events.signal };
     const resize = new ResizeObserver(() => position(current));
-    const current = { video, canvas, badge, output, drawYuv, events, resize, callback: undefined,
+    const current = { video, canvas, badge, output, renderer, events, resize, callback: undefined,
       bridge: connectBridge(events.signal),
-      format: drawYuv || typeof VideoFrame === "function" ? "nv12" : "rgba" };
+      format: renderer || typeof VideoFrame === "function" ? "nv12" : "rgba" };
     target = current;
     // Keep the frame at the video's stacking level, beneath the player's controls.
     video.after(canvas, badge);
     position(current);
     resize.observe(video);
     const refresh = () => invalidate("In attesa del prossimo fotogramma.");
-    if (drawYuv) {
+    if (renderer) {
       canvas.addEventListener("webglcontextlost", () => {
         const replacement = canvas.cloneNode();
         canvas.replaceWith(replacement);
         current.canvas = replacement;
-        current.drawYuv = undefined;
+        current.renderer = undefined;
         current.output = replacement.getContext("2d", { alpha: false });
         current.format = typeof VideoFrame === "function" ? "nv12" : "rgba";
         refresh();
@@ -279,6 +277,9 @@
     current.events.abort();
     current.resize.disconnect();
     current.video.cancelVideoFrameCallback(current.callback);
+    current.renderer?.close();
+    current.canvas.width = current.canvas.height = 0;
+    if (current.capture) current.capture.canvas.width = current.capture.canvas.height = 0;
     current.canvas.remove();
     current.badge.remove();
     invalidate("In attesa di un video visibile.");
@@ -352,7 +353,7 @@
     });
     let oldWidth = 0;
     let oldHeight = 0;
-    return (buffer, width, height) => {
+    function draw(buffer, width, height) {
       if (gl.isContextLost()) return false;
       const resize = oldWidth !== width || oldHeight !== height;
       const chromaWidth = Math.ceil(width / 2);
@@ -373,6 +374,16 @@
       if (resize) gl.viewport(0, 0, width, height);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       return true;
+    }
+
+    return {
+      draw,
+      close() {
+        if (gl.isContextLost()) return;
+        for (const texture of textures) gl.deleteTexture(texture);
+        gl.deleteProgram(program);
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+      }
     };
   }
 
@@ -383,7 +394,7 @@
       canvas.width = width;
       canvas.height = height;
     }
-    if (current.drawYuv) return format === "nv12" && current.drawYuv(data, width, height);
+    if (current.renderer) return format === "nv12" && current.renderer.draw(data, width, height);
     if (format === "rgba") {
       output.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
       return true;
@@ -450,7 +461,8 @@
     });
   }
 
-  async function capturePixels(video, width, height, mediaTime) {
+  async function capturePixels(current, width, height, mediaTime) {
+    const { video } = current;
     if (typeof VideoFrame === "function" && width % 2 === 0 && height % 2 === 0) {
       try {
         const frame = new VideoFrame(video, { timestamp: Math.round(mediaTime * 1e6) });
@@ -482,6 +494,13 @@
       }
     }
 
+    if (current.events.signal.aborted) return;
+    const input = current.capture ??= new OffscreenCanvas(width, height)
+      .getContext("2d", { willReadFrequently: true, alpha: false });
+    if (input.canvas.width !== width || input.canvas.height !== height) {
+      input.canvas.width = width;
+      input.canvas.height = height;
+    }
     input.drawImage(video, 0, 0, width, height);
     return {
       pixels: input.getImageData(0, 0, width, height).data.buffer,
@@ -499,15 +518,15 @@
     frameCounts.submitted++;
 
     try {
-      if (capture.width !== width || capture.height !== height) {
-        capture.width = width;
-        capture.height = height;
+      if (current.sourceWidth !== width || current.sourceHeight !== height) {
+        current.sourceWidth = width;
+        current.sourceHeight = height;
         if (status.phase === "active") {
           hide();
           publish("waiting", "Cambio di risoluzione…");
         }
       }
-      const captured = await capturePixels(video, width, height, mediaTime);
+      const captured = await capturePixels(current, width, height, mediaTime);
       if (request !== generation || current !== target) return;
       const captureDone = performance.now();
       const frame = { width, height, quality, scale, ...captured, format: current.format };
@@ -548,7 +567,7 @@
       const displayed = performance.now();
       frameStats.push({ time: displayed, ms: displayed - start, captureMs: captureDone - start,
         responseMs: responseDone - captureDone, readMs: outputReady - responseDone,
-        drawMs: displayed - outputReady, direct: Boolean(output), gl: Boolean(current.drawYuv) });
+        drawMs: displayed - outputReady, direct: Boolean(output), gl: Boolean(current.renderer) });
       if (frameStats.length > 3600) frameStats.shift();
       clearTimeout(expiry);
       expiry = setTimeout(() => {
@@ -560,7 +579,7 @@
       if (request !== generation || current !== target || mediaTime <= lastShownTime) return;
       frameCounts.errors++;
       hide();
-      if (error.name === "SecurityError") capture.width = 1;
+      if (error.name === "SecurityError" && current.capture) current.capture.canvas.width = 1;
       let delay = 1000;
       if (error.name === "SecurityError") delay = 3000;
       else if (error.transient) {
@@ -601,6 +620,7 @@
         discovery = setInterval(locate, 500);
       } else {
         if (target) detach();
+        frameStats.length = 0;
         publish("off", "Disattivato in questa scheda.");
       }
       respond({ enabled, ...status });

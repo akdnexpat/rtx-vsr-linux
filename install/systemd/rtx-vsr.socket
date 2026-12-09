@@ -1,0 +1,8 @@
+[Unit]
+Description=RTX VSR loopback socket for Chromium
+
+[Socket]
+ListenStream=127.0.0.1:8730
+
+[Install]
+WantedBy=sockets.target
